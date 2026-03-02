@@ -18,6 +18,9 @@ import {
   UserCog,
   GraduationCap,
   ChevronDown,
+  BookOpen,
+  Settings,
+  UserPlus,
 } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { cn } from '@/lib/utils';
@@ -32,6 +35,9 @@ const mainNavItems = [
 
 const adminNavItems = [
   { href: '/admin/dosen', label: 'Data Dosen', icon: Users },
+  { href: '/admin/courses', label: 'Master MK', icon: BookOpen },
+  { href: '/admin/semesters', label: 'Semester', icon: Calendar },
+  { href: '/admin/allocations', label: 'Alokasi Dosen', icon: UserPlus },
   { href: '/admin/jadwal/unggah', label: 'Unggah Jadwal', icon: Upload },
   { href: '/admin/staff', label: 'Pegawai', icon: Users },
   { href: '/admin/roles', label: 'Pengaturan Jabatan', icon: UserCog },

@@ -22,6 +22,7 @@ export const create = mutation({
   args: {
     lecturerId: v.id('lecturers'),
     courseId: v.optional(v.id('courses')),
+    semesterId: v.optional(v.id('semesters')),
     day: v.string(),
     shiftId: v.optional(v.string()),
     startTime: v.string(),
@@ -35,6 +36,7 @@ export const create = mutation({
     const scheduleId = await ctx.db.insert('teaching_schedules', {
       lecturerId: args.lecturerId,
       courseId: args.courseId,
+      semesterId: args.semesterId,
       day: args.day,
       shiftId: args.shiftId,
       startTime: args.startTime,
@@ -53,6 +55,7 @@ export const createWithValidation = mutation({
   args: {
     lecturerId: v.id('lecturers'),
     courseId: v.optional(v.id('courses')),
+    semesterId: v.optional(v.id('semesters')),
     day: v.string(),
     shiftId: v.optional(v.string()),
     startTime: v.string(),
@@ -120,6 +123,7 @@ export const createWithValidation = mutation({
     const scheduleId = await ctx.db.insert('teaching_schedules', {
       lecturerId: args.lecturerId,
       courseId: args.courseId,
+      semesterId: args.semesterId,
       day: args.day,
       shiftId: args.shiftId,
       startTime: args.startTime,
@@ -317,6 +321,7 @@ export const removeAllByLecturer = mutation({
 // Logic: Find course by name, get lecturerIds, create schedule for each lecturer
 export const importFromMinimalistCSV = mutation({
   args: {
+    semesterId: v.id('semesters'),
     schedules: v.array(
       v.object({
         day: v.string(),           // e.g., "Senin"
@@ -327,6 +332,12 @@ export const importFromMinimalistCSV = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    // Verify semester exists
+    const semester = await ctx.db.get(args.semesterId);
+    if (!semester) {
+      throw new Error('Semester tidak ditemukan');
+    }
+
     const now = Date.now();
     let slotsImported = 0;
     let lecturersLinked = 0;
@@ -340,8 +351,21 @@ export const importFromMinimalistCSV = mutation({
       courseMap.set(course.name.toLowerCase().trim(), course);
     }
 
-    // Get all existing schedules to check for duplicates
-    const existingSchedules = await ctx.db.query('teaching_schedules').collect();
+    // Build course allocation map for this semester
+    const allocations = await ctx.db
+      .query('course_allocations')
+      .withIndex('by_semester', (q) => q.eq('semesterId', args.semesterId))
+      .collect();
+    const allocationMap = new Map<string, typeof allocations[0]>();
+    for (const allocation of allocations) {
+      allocationMap.set(allocation.courseId, allocation);
+    }
+
+    // Get all existing schedules for this semester to check for duplicates
+    const existingSchedules = await ctx.db
+      .query('teaching_schedules')
+      .withIndex('by_semester', (q) => q.eq('semesterId', args.semesterId))
+      .collect();
     const scheduleKeys = new Set<string>();
     for (const schedule of existingSchedules) {
       const key = `${schedule.lecturerId}-${schedule.day}-${schedule.startTime}-${schedule.endTime}`;
@@ -370,8 +394,9 @@ export const importFromMinimalistCSV = mutation({
         continue;
       }
 
-      // Get lecturer IDs from course
-      const lecturerIds = course.lecturerIds;
+      // Get lecturer IDs from allocation (if exists) or fall back to course default
+      const allocation = allocationMap.get(course._id);
+      const lecturerIds = allocation ? allocation.lecturerIds : course.lecturerIds;
 
       if (lecturerIds.length === 0) {
         console.log(`[Import] Course "${courseName}" has no lecturers assigned`);
@@ -387,10 +412,11 @@ export const importFromMinimalistCSV = mutation({
           continue;
         }
 
-        // Create schedule entry
+        // Create schedule entry with semester reference
         await ctx.db.insert('teaching_schedules', {
           lecturerId: lecturerId,
           courseId: course._id,
+          semesterId: args.semesterId,
           day,
           startTime,
           endTime,
@@ -413,7 +439,8 @@ export const importFromMinimalistCSV = mutation({
       lecturersLinked,
       coursesNotFound,
       duplicatesSkipped,
-      message: `${slotsImported} slot berhasil diimpor dan dihubungkan ke ${lecturersLinked} jadwal dosen`,
+      semester: semester.academicYear + ' ' + semester.type,
+      message: `${slotsImported} slot berhasil diimpor ke semester ${semester.academicYear} ${semester.type}`,
     };
   },
 });
@@ -509,5 +536,60 @@ export const importCourseSchedule = mutation({
       schedulesCreated,
       lecturersCreated,
     };
+  },
+});
+
+// Get schedules by semester
+export const getBySemester = query({
+  args: { semesterId: v.id('semesters') },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query('teaching_schedules')
+      .withIndex('by_semester', (q) => q.eq('semesterId', args.semesterId))
+      .order('asc')
+      .collect();
+  },
+});
+
+// Get schedules by semester with lecturer and course details
+export const getBySemesterWithDetails = query({
+  args: { semesterId: v.id('semesters') },
+  handler: async (ctx, args) => {
+    const schedules = await ctx.db
+      .query('teaching_schedules')
+      .withIndex('by_semester', (q) => q.eq('semesterId', args.semesterId))
+      .order('asc')
+      .collect();
+
+    const schedulesWithDetails = await Promise.all(
+      schedules.map(async (schedule) => {
+        const lecturer = await ctx.db.get(schedule.lecturerId);
+        const course = schedule.courseId ? await ctx.db.get(schedule.courseId) : null;
+        return {
+          ...schedule,
+          lecturer,
+          course,
+        };
+      })
+    );
+
+    return schedulesWithDetails;
+  },
+});
+
+// Remove all schedules for a semester
+export const removeAllBySemester = mutation({
+  args: { semesterId: v.id('semesters') },
+  handler: async (ctx, args) => {
+    const schedules = await ctx.db
+      .query('teaching_schedules')
+      .withIndex('by_semester', (q) => q.eq('semesterId', args.semesterId))
+      .collect();
+
+    for (const schedule of schedules) {
+      await ctx.db.delete(schedule._id);
+    }
+
+    return schedules.length;
   },
 });

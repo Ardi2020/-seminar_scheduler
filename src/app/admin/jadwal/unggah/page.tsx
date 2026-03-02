@@ -2,13 +2,14 @@
 
 import * as React from 'react';
 import { useQuery, useMutation } from 'convex/react';
-import { ArrowLeft, Loader2, Upload, FileText, Download, Check, X, AlertTriangle, Info, Link as LinkIcon } from 'lucide-react';
+import { ArrowLeft, Loader2, Upload, FileText, Download, Check, X, AlertTriangle, Info, Link as LinkIcon, Calendar, AlertCircle } from 'lucide-react';
 import Link from 'next/link';
 import Papa from 'papaparse';
 import { toast } from 'sonner';
 import { api } from 'convex/_generated/api';
 import { Button } from '@/components/atoms/Button';
 import { Badge } from '@/components/atoms/Badge';
+import { SemesterFilter } from '@/components/molecules/SemesterFilter';
 import { cn } from '@/lib/utils';
 
 // Minimalist CSV format: Hari, Waktu, Mata Kuliah, Ruangan
@@ -90,13 +91,23 @@ export default function UnggahJadwalPage() {
     lecturersLinked: number;
     coursesNotFound: string[];
     message: string;
+    semester?: string;
   } | null>(null);
+  const [selectedSemesterId, setSelectedSemesterId] = React.useState<string | null>(null);
 
   // Queries
   const courses = useQuery(api.courses.getAll);
+  const activeSemester = useQuery(api.semesters.getActive);
 
   // Mutations
   const importFromMinimalistCSV = useMutation(api.teaching_schedules.importFromMinimalistCSV);
+
+  // Set active semester as default
+  React.useEffect(() => {
+    if (activeSemester && !selectedSemesterId) {
+      setSelectedSemesterId(activeSemester._id);
+    }
+  }, [activeSemester, selectedSemesterId]);
 
   // Create course name lookup
   const courseLookup = React.useMemo(() => {
@@ -212,6 +223,11 @@ export default function UnggahJadwalPage() {
       return;
     }
 
+    if (!selectedSemesterId) {
+      toast.error('Pilih semester terlebih dahulu');
+      return;
+    }
+
     setIsUploading(true);
 
     try {
@@ -223,13 +239,17 @@ export default function UnggahJadwalPage() {
         room: row.ruangan,
       }));
 
-      const result = await importFromMinimalistCSV({ schedules: schedulesToImport });
+      const result = await importFromMinimalistCSV({
+        semesterId: selectedSemesterId as any,
+        schedules: schedulesToImport,
+      });
 
       setUploadResult({
         slotsImported: result.slotsImported,
         lecturersLinked: result.lecturersLinked,
         coursesNotFound: result.coursesNotFound,
         message: result.message,
+        semester: result.semester,
       });
 
       toast.success(result.message);
@@ -253,6 +273,7 @@ export default function UnggahJadwalPage() {
   const validRows = parsedData.filter((row) => row._isValid);
   const invalidRows = parsedData.filter((row) => !row._isValid);
   const isLoading = courses === undefined;
+  const isImportingToActive = activeSemester?._id === selectedSemesterId;
 
   return (
     <div className="space-y-6">
@@ -281,6 +302,44 @@ export default function UnggahJadwalPage() {
       {/* Upload Form */}
       {!isLoading && parsedData.length === 0 && !uploadResult && (
         <>
+          {/* Semester Selector */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-lg border bg-muted/30">
+            <div>
+              <p className="font-medium text-foreground">Semester Tujuan</p>
+              <p className="text-xs text-muted-foreground">
+                Jadwal akan diimpor ke semester yang dipilih
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <SemesterFilter
+                value={selectedSemesterId}
+                onChange={setSelectedSemesterId}
+                showAllOption={false}
+              />
+              {isImportingToActive && (
+                <Badge className="bg-emerald-500 text-white">
+                  <Check className="h-3 w-3 mr-1" />
+                  Aktif
+                </Badge>
+              )}
+            </div>
+          </div>
+
+          {/* Warning if no semester selected */}
+          {!selectedSemesterId && (
+            <div className="flex items-center gap-3 p-4 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30">
+              <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+              <div>
+                <p className="font-medium text-amber-800 dark:text-amber-300">
+                  Pilih Semester Terlebih Dahulu
+                </p>
+                <p className="text-sm text-amber-700 dark:text-amber-400">
+                  Anda harus memilih semester sebelum dapat mengunggah jadwal
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Instructions */}
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/30 p-4">
             <div className="flex items-start gap-3">
@@ -351,8 +410,12 @@ export default function UnggahJadwalPage() {
                 Unduh Template CSV
               </Button>
               <label htmlFor="schedule-csv-upload">
-                <Button className="cursor-pointer bg-emerald-600 hover:bg-emerald-700" asChild>
-                  <span>
+                <Button
+                  className="cursor-pointer bg-emerald-600 hover:bg-emerald-700"
+                  disabled={!selectedSemesterId}
+                  asChild
+                >
+                  <span className={cn(!selectedSemesterId && 'pointer-events-none')}>
                     <FileText className="h-4 w-4 mr-2" />
                     Pilih File CSV
                   </span>
@@ -509,6 +572,12 @@ export default function UnggahJadwalPage() {
               <div>
                 <h3 className="font-semibold text-foreground">Import Berhasil!</h3>
                 <p className="text-sm text-muted-foreground">{uploadResult.message}</p>
+                {uploadResult.semester && (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-1">
+                    <Calendar className="h-3 w-3" />
+                    Semester: {uploadResult.semester}
+                  </p>
+                )}
               </div>
             </div>
 

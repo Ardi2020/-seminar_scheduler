@@ -2,6 +2,35 @@ import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
 export default defineSchema({
+  // Semesters table - stores academic semester configuration
+  semesters: defineTable({
+    academicYear: v.string(), // e.g., "2024/2025"
+    type: v.union(
+      v.literal('ganjil'), // Odd semester (Aug 15 - Dec 31)
+      v.literal('genap')   // Even semester (Feb 15 - Jun 30)
+    ),
+    startDate: v.string(), // ISO date string: "2024-08-15"
+    endDate: v.string(),   // ISO date string: "2024-12-31"
+    isActive: v.boolean(), // Only one semester can be active at a time
+    createdAt: v.number(),
+    updatedAt: v.optional(v.number()),
+  })
+    .index('by_academic_year', ['academicYear'])
+    .index('by_active', ['isActive'])
+    .index('by_type_year', ['type', 'academicYear']),
+
+  // Course allocations - links courses to lecturers per semester
+  course_allocations: defineTable({
+    semesterId: v.id('semesters'),
+    courseId: v.id('courses'),
+    lecturerIds: v.array(v.id('lecturers')), // Team of lecturers for this course in this semester
+    createdAt: v.number(),
+    updatedAt: v.optional(v.number()),
+  })
+    .index('by_semester', ['semesterId'])
+    .index('by_course', ['courseId'])
+    .index('by_semester_course', ['semesterId', 'courseId']),
+
   // Lecturers table - stores lecturer information
   lecturers: defineTable({
     name: v.string(),
@@ -58,6 +87,7 @@ export default defineSchema({
   teaching_schedules: defineTable({
     lecturerId: v.id('lecturers'),
     courseId: v.optional(v.id('courses')), // Reference to course
+    semesterId: v.optional(v.id('semesters')), // Reference to active semester
     day: v.string(), // e.g., "Senin", "Selasa", etc.
     shiftId: v.optional(v.string()), // e.g., "2sks-1", "3sks-2"
     startTime: v.string(), // e.g., "07:30"
@@ -72,7 +102,9 @@ export default defineSchema({
     .index('by_lecturer_day', ['lecturerId', 'day'])
     .index('by_day', ['day'])
     .index('by_course', ['courseId'])
-    .index('by_room_day', ['room', 'day']),
+    .index('by_room_day', ['room', 'day'])
+    .index('by_semester', ['semesterId'])
+    .index('by_semester_lecturer', ['semesterId', 'lecturerId']),
 
   // Expertise categories table - stores predefined expertise areas
   expertise_categories: defineTable({
