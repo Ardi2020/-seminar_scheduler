@@ -13,14 +13,21 @@ import {
   RefreshCw,
   X,
   Check,
+  Upload,
+  Download,
+  FileText,
+  AlertCircle,
+  Info,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import Papa from 'papaparse';
 import { api } from 'convex/_generated/api';
 import { Button } from '@/components/atoms/Button';
 import { Input } from '@/components/atoms/Input';
 import { Label } from '@/components/atoms/Label';
 import { Badge } from '@/components/atoms/Badge';
 import { cn } from '@/lib/utils';
+import { motion, AnimatePresence } from 'framer-motion';
 
 interface Lecturer {
   _id: string;
@@ -39,6 +46,26 @@ interface Course {
   lecturers?: Lecturer[];
 }
 
+// CSV Import types
+interface ParsedCourseRow {
+  _rowNumber: number;
+  kode: string;
+  nama: string;
+  sks: number;
+  semester: number | null;
+  _isValid: boolean;
+  _errors: string[];
+}
+
+interface ImportResult {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  errors: string[];
+  total: number;
+  message: string;
+}
+
 export default function MasterCoursesPage() {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [isAddDialogOpen, setIsAddDialogOpen] = React.useState(false);
@@ -46,6 +73,12 @@ export default function MasterCoursesPage() {
   const [editingCourse, setEditingCourse] = React.useState<Course | null>(null);
   const [isSaving, setIsSaving] = React.useState(false);
   const [isSeeding, setIsSeeding] = React.useState(false);
+
+  // CSV Import state
+  const [isImportDialogOpen, setIsImportDialogOpen] = React.useState(false);
+  const [parsedCourses, setParsedCourses] = React.useState<ParsedCourseRow[]>([]);
+  const [isImporting, setIsImporting] = React.useState(false);
+  const [importResult, setImportResult] = React.useState<ImportResult | null>(null);
 
   // Form state
   const [formData, setFormData] = React.useState({
@@ -69,6 +102,7 @@ export default function MasterCoursesPage() {
   const updateCourse = useMutation(api.courses.update);
   const deleteCourse = useMutation(api.courses.remove);
   const seedCourses = useMutation(api.courses.seed);
+  const bulkImportCourses = useMutation(api.courses.bulkImport);
 
   // Filter courses by search
   const filteredCourses = React.useMemo(() => {
@@ -211,6 +245,153 @@ export default function MasterCoursesPage() {
     }
   };
 
+  // Generate CSV template for courses
+  const generateCSVTemplate = () => {
+    const headers = ['Kode', 'Nama', 'SKS', 'Semester'];
+    const sampleData = [
+      ['TI101', 'Metode Statistik', '3', '1'],
+      ['TI102', 'Pengantar Teknik Industri', '2', '1'],
+      ['TI201', 'Perencanaan dan Pengendalian Produksi', '3', '3'],
+      ['TI202', 'Ergonomi', '3', '3'],
+      ['TI301', 'Manajemen Mutu', '3', '5'],
+      ['TI401', 'Desain Sistem Kerja', '3', '7'],
+    ];
+    const csvContent = [
+      headers.join(','),
+      ...sampleData.map((row) => row.map((cell) => `"${cell}"`).join(',')),
+    ].join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'template_mata_kuliah.csv';
+    link.click();
+  };
+
+  // Handle CSV file upload
+  const handleCSVUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setImportResult(null);
+
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      transformHeader: (header) => {
+        const h = header.toLowerCase().trim();
+        if (h.includes('kode') || h.includes('code') || h.includes('kodemk')) return 'kode';
+        if (h.includes('nama') || h.includes('name') || h.includes('matkul')) return 'nama';
+        if (h.includes('sks') || h.includes('credit')) return 'sks';
+        if (h.includes('semester') || h.includes('sem')) return 'semester';
+        return h;
+      },
+      complete: (results) => {
+        const data = results.data as Record<string, string>[];
+        const validated: ParsedCourseRow[] = [];
+
+        data.forEach((row, index) => {
+          const errors: string[] = [];
+          const rowNumber = index + 2;
+
+          // Validate Kode
+          if (!row.kode?.trim()) {
+            errors.push('Kode wajib diisi');
+          }
+
+          // Validate Nama
+          if (!row.nama?.trim()) {
+            errors.push('Nama wajib diisi');
+          }
+
+          // Validate SKS
+          const sks = parseInt(row.sks);
+          if (!row.sks || isNaN(sks)) {
+            errors.push('SKS harus diisi dengan angka (2 atau 3)');
+          } else if (sks !== 2 && sks !== 3) {
+            errors.push('SKS harus 2 atau 3');
+          }
+
+          // Validate Semester (optional)
+          let semester: number | null = null;
+          if (row.semester?.trim()) {
+            semester = parseInt(row.semester);
+            if (isNaN(semester) || semester < 1 || semester > 8) {
+              errors.push('Semester harus antara 1-8');
+              semester = null;
+            }
+          }
+
+          validated.push({
+            _rowNumber: rowNumber,
+            kode: row.kode?.trim() || '',
+            nama: row.nama?.trim() || '',
+            sks: sks || 0,
+            semester,
+            _isValid: errors.length === 0,
+            _errors: errors,
+          });
+        });
+
+        setParsedCourses(validated);
+      },
+      error: (error) => {
+        toast.error(`Gagal membaca file CSV: ${error.message}`);
+      },
+    });
+
+    // Reset input
+    e.target.value = '';
+  };
+
+  // Handle bulk import
+  const handleBulkImport = async () => {
+    const validCourses = parsedCourses.filter((c) => c._isValid);
+
+    if (validCourses.length === 0) {
+      toast.error('Tidak ada data valid untuk diimpor');
+      return;
+    }
+
+    setIsImporting(true);
+    try {
+      const coursesToImport = validCourses.map((c) => ({
+        code: c.kode,
+        name: c.nama,
+        sks: c.sks,
+        semester: c.semester || undefined,
+      }));
+
+      const result = await bulkImportCourses({ courses: coursesToImport });
+
+      setImportResult({
+        inserted: result.inserted,
+        updated: result.updated,
+        skipped: result.skipped,
+        errors: result.errors,
+        total: result.total,
+        message: result.message,
+      });
+
+      if (result.inserted > 0) {
+        toast.success(`${result.inserted} mata kuliah berhasil diimpor`);
+      }
+
+      if (result.skipped > 0) {
+        toast.warning(`${result.skipped} data dilewati`);
+      }
+
+      setParsedCourses([]);
+    } catch (error: any) {
+      toast.error(error.message || 'Gagal mengimpor mata kuliah');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const validCourses = parsedCourses.filter((c) => c._isValid);
+  const invalidCourses = parsedCourses.filter((c) => !c._isValid);
+
   const isLoading = courses === undefined || lecturers === undefined;
 
   return (
@@ -234,6 +415,10 @@ export default function MasterCoursesPage() {
               Tambah Default
             </Button>
           )}
+          <Button onClick={() => setIsImportDialogOpen(true)} variant="outline">
+            <Upload className="h-4 w-4 mr-2" />
+            Import CSV
+          </Button>
           <Button onClick={() => setIsAddDialogOpen(true)}>
             <Plus className="h-4 w-4 mr-2" />
             Tambah MK
@@ -528,6 +713,253 @@ export default function MasterCoursesPage() {
           </div>
         </div>
       )}
+
+      {/* CSV Import Dialog */}
+      <AnimatePresence>
+        {isImportDialogOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+            onClick={() => {
+              setIsImportDialogOpen(false);
+              setParsedCourses([]);
+              setImportResult(null);
+            }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-card rounded-xl p-6 w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-semibold text-foreground">Import Mata Kuliah dari CSV</h2>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setIsImportDialogOpen(false);
+                    setParsedCourses([]);
+                    setImportResult(null);
+                  }}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+
+              {/* Instructions */}
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/30 p-4 mb-4">
+                <div className="flex items-start gap-3">
+                  <Info className="h-5 w-5 text-emerald-600 dark:text-emerald-400 mt-0.5 flex-shrink-0" />
+                  <div className="space-y-2 text-sm">
+                    <p className="font-medium text-emerald-800 dark:text-emerald-300">
+                      Format CSV
+                    </p>
+                    <div className="bg-background rounded p-3 font-mono text-xs overflow-x-auto border">
+                      <p className="text-muted-foreground">Kode, Nama, SKS, Semester</p>
+                      <p className="text-muted-foreground">"TI101", "Metode Statistik", "3", "1"</p>
+                      <p className="text-muted-foreground">"TI201", "Ergonomi", "3", "3"</p>
+                    </div>
+                    <ul className="text-xs text-emerald-700 dark:text-emerald-400 space-y-1">
+                      <li><strong>Kode:</strong> Kode mata kuliah (wajib)</li>
+                      <li><strong>Nama:</strong> Nama lengkap mata kuliah (wajib)</li>
+                      <li><strong>SKS:</strong> 2 atau 3 (wajib)</li>
+                      <li><strong>Semester:</strong> 1-8 (opsional)</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              {/* Upload Area */}
+              {parsedCourses.length === 0 && !importResult && (
+                <div className="border-2 border-dashed rounded-lg p-8 text-center">
+                  <Upload className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                  <p className="font-medium text-foreground mb-2">
+                    Seret file CSV ke sini atau klik untuk memilih
+                  </p>
+
+                  <input
+                    type="file"
+                    accept=".csv"
+                    onChange={handleCSVUpload}
+                    className="hidden"
+                    id="course-csv-upload"
+                    disabled={isImporting}
+                  />
+
+                  <div className="flex items-center justify-center gap-4 mt-4">
+                    <Button variant="outline" onClick={generateCSVTemplate}>
+                      <Download className="h-4 w-4 mr-2" />
+                      Unduh Template CSV
+                    </Button>
+                    <label htmlFor="course-csv-upload">
+                      <Button className="cursor-pointer bg-emerald-600 hover:bg-emerald-700" asChild>
+                        <span className="pointer-events-none">
+                          <FileText className="h-4 w-4 mr-2" />
+                          Pilih File CSV
+                        </span>
+                      </Button>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* Preview Table */}
+              {parsedCourses.length > 0 && !importResult && (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-4 p-3 rounded-lg bg-muted/50">
+                    <div className="flex items-center gap-2">
+                      <Check className="h-5 w-5 text-emerald-500" />
+                      <span className="font-medium">{validCourses.length} valid</span>
+                    </div>
+                    {invalidCourses.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <AlertCircle className="h-5 w-5 text-amber-500" />
+                        <span className="font-medium">{invalidCourses.length} invalid</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border overflow-hidden">
+                    <div className="overflow-x-auto max-h-64">
+                      <table className="w-full text-sm">
+                        <thead className="bg-muted/50 sticky top-0">
+                          <tr>
+                            <th className="px-3 py-2 text-left">#</th>
+                            <th className="px-3 py-2 text-left">Kode</th>
+                            <th className="px-3 py-2 text-left">Nama</th>
+                            <th className="px-3 py-2 text-left">SKS</th>
+                            <th className="px-3 py-2 text-left">Sem</th>
+                            <th className="px-3 py-2 text-left">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {parsedCourses.map((course) => (
+                            <tr
+                              key={course._rowNumber}
+                              className={cn(
+                                'border-t',
+                                course._isValid ? 'bg-background' : 'bg-red-50 dark:bg-red-900/10'
+                              )}
+                            >
+                              <td className="px-3 py-2 text-muted-foreground">{course._rowNumber}</td>
+                              <td className="px-3 py-2 font-mono">{course.kode}</td>
+                              <td className="px-3 py-2">{course.nama}</td>
+                              <td className="px-3 py-2">{course.sks}</td>
+                              <td className="px-3 py-2">{course.semester || '-'}</td>
+                              <td className="px-3 py-2">
+                                {course._isValid ? (
+                                  <Badge className="bg-emerald-100 text-emerald-800">Valid</Badge>
+                                ) : (
+                                  <Badge variant="destructive" className="text-xs">
+                                    {course._errors[0]}
+                                  </Badge>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-3">
+                    <Button
+                      variant="outline"
+                      onClick={() => setParsedCourses([])}
+                      disabled={isImporting}
+                    >
+                      Batal
+                    </Button>
+                    <Button
+                      onClick={handleBulkImport}
+                      disabled={isImporting || validCourses.length === 0}
+                      className="bg-emerald-600 hover:bg-emerald-700"
+                    >
+                      {isImporting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                          Mengimpor...
+                        </>
+                      ) : (
+                        `Import ${validCourses.length} Mata Kuliah`
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* Import Result */}
+              {importResult && (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/30 p-4">
+                    <div className="flex items-center gap-3 mb-3">
+                      <div className="w-10 h-10 rounded-full bg-emerald-500 flex items-center justify-center">
+                        <Check className="h-5 w-5 text-white" />
+                      </div>
+                      <div>
+                        <h3 className="font-semibold text-foreground">Import Selesai!</h3>
+                        <p className="text-sm text-muted-foreground">{importResult.message}</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="bg-background rounded p-3 text-center">
+                        <p className="text-2xl font-bold text-emerald-600">{importResult.inserted}</p>
+                        <p className="text-xs text-muted-foreground">Ditambahkan</p>
+                      </div>
+                      <div className="bg-background rounded p-3 text-center">
+                        <p className="text-2xl font-bold text-amber-600">{importResult.skipped}</p>
+                        <p className="text-xs text-muted-foreground">Dilewati</p>
+                      </div>
+                      <div className="bg-background rounded p-3 text-center">
+                        <p className="text-2xl font-bold text-foreground">{importResult.total}</p>
+                        <p className="text-xs text-muted-foreground">Total</p>
+                      </div>
+                    </div>
+
+                    {importResult.errors && importResult.errors.length > 0 && (
+                      <div className="mt-3 p-2 rounded bg-amber-100 dark:bg-amber-900/30 text-xs">
+                        <p className="font-medium text-amber-800 dark:text-amber-300 mb-1">Catatan:</p>
+                        <ul className="text-amber-700 dark:text-amber-400 space-y-0.5">
+                          {importResult.errors.map((err, i) => (
+                            <li key={i}>{err}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex gap-3">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setImportResult(null);
+                        setParsedCourses([]);
+                      }}
+                    >
+                      Import Lagi
+                    </Button>
+                    <Button
+                      onClick={() => {
+                        setIsImportDialogOpen(false);
+                        setImportResult(null);
+                        setParsedCourses([]);
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-700"
+                    >
+                      Selesai
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

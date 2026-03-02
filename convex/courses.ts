@@ -244,3 +244,92 @@ export const seed = mutation({
     return { message: 'Mata kuliah berhasil ditambahkan', count: insertedIds.length };
   },
 });
+
+// Bulk import courses from CSV
+export const bulkImport = mutation({
+  args: {
+    courses: v.array(
+      v.object({
+        code: v.string(),
+        name: v.string(),
+        sks: v.number(),
+        semester: v.optional(v.number()),
+        description: v.optional(v.string()),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    let inserted = 0;
+    let updated = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+
+    // Get existing courses for duplicate checking
+    const existingCourses = await ctx.db.query('courses').collect();
+    const codeMap = new Map(existingCourses.map((c) => [c.code.toLowerCase(), c]));
+    const nameMap = new Map(existingCourses.map((c) => [c.name.toLowerCase(), c]));
+
+    for (const course of args.courses) {
+      // Skip if missing required fields
+      if (!course.code || !course.name || !course.sks) {
+        skipped++;
+        errors.push(`Baris dilewati: kode="${course.code}", nama="${course.name}" - data tidak lengkap`);
+        continue;
+      }
+
+      const codeLower = course.code.toLowerCase().trim();
+      const nameLower = course.name.toLowerCase().trim();
+
+      // Check for existing by code
+      const existingByCode = codeMap.get(codeLower);
+      if (existingByCode) {
+        // Update existing course
+        await ctx.db.patch(existingByCode._id, {
+          name: course.name.trim(),
+          sks: course.sks,
+          semester: course.semester,
+          description: course.description,
+          updatedAt: now,
+        });
+        // Update the name map too
+        nameMap.set(nameLower, { ...existingByCode, name: course.name.trim() });
+        updated++;
+        continue;
+      }
+
+      // Check for existing by name
+      const existingByName = nameMap.get(nameLower);
+      if (existingByName) {
+        skipped++;
+        errors.push(`Dilewati: "${course.name}" sudah ada dengan kode berbeda (${existingByName.code})`);
+        continue;
+      }
+
+      // Insert new course
+      const id = await ctx.db.insert('courses', {
+        code: course.code.trim(),
+        name: course.name.trim(),
+        sks: course.sks,
+        semester: course.semester,
+        description: course.description,
+        lecturerIds: [],
+        createdAt: now,
+      });
+
+      // Add to maps
+      codeMap.set(codeLower, { _id: id, code: course.code.trim(), name: course.name.trim() } as any);
+      nameMap.set(nameLower, { _id: id, code: course.code.trim(), name: course.name.trim() } as any);
+      inserted++;
+    }
+
+    return {
+      inserted,
+      updated,
+      skipped,
+      errors: errors.slice(0, 10), // Limit errors to first 10
+      total: inserted + updated + skipped,
+      message: `${inserted} ditambahkan, ${updated} diperbarui, ${skipped} dilewati`,
+    };
+  },
+});
